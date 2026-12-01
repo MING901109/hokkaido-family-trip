@@ -1504,15 +1504,24 @@ main{max-width:520px;margin:auto;padding:14px 13px 55px;position:relative}.secti
       const saved=JSON.parse(localStorage.getItem(key)||'null');
       if(saved&&Array.isArray(saved.regions)){
         const norm=value=>String(value||'').replace(/\s+/g,' ').trim().toLocaleLowerCase();
-        const defaultsByTitle=new Map();
-        defaults.forEach(region=>region.cards.forEach(card=>defaultsByTitle.set(norm(card.title),card)));
+        const defaultsByTitle=new Map(),defaultsById=new Map();
+        defaults.forEach(region=>region.cards.forEach(card=>{
+          defaultsByTitle.set(norm(card.title),card);
+          defaultsById.set(card.id,card);
+        }));
         const customCards=[];
         saved.regions.forEach(oldRegion=>(oldRegion.cards||[]).forEach(oldCard=>{
           const title=norm(oldCard.title||oldCard.name);
           if(!title||title==='諏訪神社'||title==='suwa shrine')return;
-          const current=defaultsByTitle.get(title);
+          // Match by stable ID first so renaming a built-in card does not turn it into a lost item.
+          const current=defaultsById.get(oldCard.id)||defaultsByTitle.get(title);
           if(current){
-            // Keep locally uploaded image blobs for the same place, but always use the current bundled photo URL and current default copy.
+            // Restore user edits to built-in cards. Previously only uploaded blobs were restored,
+            // so remote photo URLs, map links, names and descriptions reverted after refresh.
+            if(typeof oldCard.title==='string'&&oldCard.title.trim())current.title=oldCard.title;
+            if(typeof oldCard.desc==='string')current.desc=oldCard.desc;
+            if(typeof oldCard.mapUrl==='string')current.mapUrl=oldCard.mapUrl;
+            if(typeof oldCard.photoUrl==='string'&&oldCard.photoUrl.trim())current.photoUrl=oldCard.photoUrl;
             if(oldCard.photoId)current.photoId=oldCard.photoId;
             if(oldCard.photoData)current.photoData=oldCard.photoData;
             if(oldCard.photoId||oldCard.photoData)current.photoUrl='';
