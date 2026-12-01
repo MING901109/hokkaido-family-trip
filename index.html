@@ -529,7 +529,7 @@ body:not(.cloud-admin) [data-place-toolbar],body:not(.cloud-admin) .itinerary-to
 
 // 雪花已改為 HTML 內建元素，不依賴 JavaScript 動態建立。
 
-// V15：改為單次多地點請求，並加強錯誤診斷與局部容錯。
+// V42：天氣資料加入本機快取與限流時的舊資料備援；保留 V41 雲端同步。
 (function(){
   const grid=document.getElementById('weatherGrid');
   const updated=document.getElementById('weatherUpdated');
@@ -599,33 +599,57 @@ body:not(.cloud-admin) [data-place-toolbar],body:not(.cloud-admin) .itinerary-to
     const windText=Number.isFinite(wind)?'最大風速 '+Math.round(wind)+' km/h':'';
     return `<div class="weather-place"><div class="weather-place-icon">${condition[0]}</div><div><div class="weather-place-name">${p.name}</div><div class="weather-place-desc">${condition[1]}</div></div><div class="weather-temp">${hi}° <small>低 ${lo}°</small></div></div><div class="weather-metrics"><span>${snowText}</span><span>${probText}</span>${windText?`<span>${windText}</span>`:''}</div>`;
   }
-  async function load(){
-    refresh.disabled=true;refresh.textContent='更新中…';
-    updated.textContent='正在取得最新預報…';
-    grid.innerHTML='<div class="weather-loading">正在載入北海道各地天氣預報…</div>';
+  const WEATHER_CACHE_KEY='hk_weather_cache_v42';
+  const CACHE_TTL=6*60*60*1000;
+  const STALE_TTL=24*60*60*1000;
+  let loading=false;
+  function readCache(){
+    try{const v=JSON.parse(localStorage.getItem(WEATHER_CACHE_KEY)||'null');return v&&v.data&&v.savedAt? v:null;}catch(_){return null;}
+  }
+  function renderForecasts(forecasts, stale=false, savedAt=Date.now()){
+    const dateIndex={};
+    Object.entries(forecasts).forEach(([key,data])=>{if(data&&Array.isArray(data.time))data.time.forEach((date,i)=>{dateIndex[key+':'+date]=i;});});
+    grid.innerHTML=days.map(day=>{
+      const date='2026-'+day.date.slice(0,2)+'-'+day.date.slice(3,5);
+      const entries=day.ids.map(key=>{
+        const data=forecasts[key],index=data&&dateIndex[key+':'+date];
+        if(!data) return `<div class="weather-error">${locations[key].name}資料暫時無法取得</div>`;
+        return index===undefined?'<div class="weather-error">此日期尚無預報</div>':renderPlace(key,data,index);
+      }).join('');
+      return `<article class="weather-live-card"><div class="weather-live-head"><div><b>${day.date}</b><small>${day.title}</small></div><span>❄️</span></div>${entries}</article>`;
+    }).join('');
+    const now=new Date(savedAt).toLocaleString('zh-TW',{timeZone:'Asia/Tokyo',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+    updated.textContent=(stale?'快取資料時間：':'最後更新：')+'日本時間 '+now;
+  }
+  async function load(force=false){
+    if(loading)return;
+    loading=true;refresh.disabled=true;refresh.textContent='更新中…';
+    const cached=readCache(), age=cached?Date.now()-cached.savedAt:Infinity;
+    if(!force&&cached&&age<CACHE_TTL){
+      renderForecasts(cached.data,false,cached.savedAt);
+      updated.textContent='快取資料｜稍後自動更新';
+      refresh.disabled=false;refresh.textContent='↻ 更新天氣';loading=false;return;
+    }
+    if(cached&&age<STALE_TTL) renderForecasts(cached.data,true,cached.savedAt);
+    else {updated.textContent='正在取得最新預報…';grid.innerHTML='<div class="weather-loading">正在載入北海道各地天氣預報…</div>';}
     try{
       const forecasts=await fetchAllLocations();
-      const dateIndex={};
-      Object.entries(forecasts).forEach(([key,data])=>data.time.forEach((date,i)=>{dateIndex[key+':'+date]=i;}));
-      grid.innerHTML=days.map(day=>{
-        const date='2026-'+day.date.slice(0,2)+'-'+day.date.slice(3,5);
-        const entries=day.ids.map(key=>{
-          const data=forecasts[key],index=dateIndex[key+':'+date];
-          if(!data) return `<div class="weather-error">${locations[key].name}資料暫時無法取得</div>`;
-          return index===undefined?'<div class="weather-error">此日期尚無預報</div>':renderPlace(key,data,index);
-        }).join('');
-        return `<article class="weather-live-card"><div class="weather-live-head"><div><b>${day.date}</b><small>${day.title}</small></div><span>❄️</span></div>${entries}</article>`;
-      }).join('');
-      const now=new Date().toLocaleString('zh-TW',{timeZone:'Asia/Tokyo',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
-      updated.textContent='最後更新：日本時間 '+now;
+      localStorage.setItem(WEATHER_CACHE_KEY,JSON.stringify({savedAt:Date.now(),data:forecasts}));
+      renderForecasts(forecasts,false);
     }catch(error){
       const detail=String(error&&error.message||'未知錯誤');
-      grid.innerHTML=`<div class="weather-error">目前無法取得即時預報。<br>${detail}<br>請確認網路連線後，再點選右上方「更新天氣」。</div>`;
-      updated.textContent='天氣資料載入失敗';
-    }finally{refresh.disabled=false;refresh.textContent='↻ 更新天氣';}
+      if(cached&&age<STALE_TTL){
+        renderForecasts(cached.data,true,cached.savedAt);
+        updated.textContent='即時更新暫時受限，顯示快取資料';
+      }else{
+        const is429=/HTTP 429/.test(detail);
+        grid.innerHTML=`<div class="weather-error">目前無法取得即時預報。<br>${detail}<br>${is429?'天氣服務目前流量較高，請稍後再更新。':'請確認網路連線後再試。'}</div>`;
+        updated.textContent='天氣資料載入失敗';
+      }
+    }finally{refresh.disabled=false;refresh.textContent='↻ 更新天氣';loading=false;}
   }
-  refresh.addEventListener('click',load);
-  load();
+  refresh.addEventListener('click',()=>load(true));
+  load(false);
 })();
 
 
