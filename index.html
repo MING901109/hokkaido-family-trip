@@ -316,6 +316,21 @@ main{max-width:520px;margin:auto;padding:14px 13px 55px;position:relative}.secti
 .itinerary-icon-picker input{width:100%;border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:#fff;color:var(--ink);font:inherit;font-size:13px}
 @media(max-width:380px){.itinerary-icon-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 
+
+/* V40 Cloud sync controls */
+#cloudAdminBar{position:fixed;right:14px;bottom:14px;z-index:99990;display:flex;align-items:center;gap:8px;padding:9px 11px;background:rgba(255,255,255,.96);border:1px solid #dbe7e8;border-radius:14px;box-shadow:0 5px 24px rgba(20,55,60,.16);font:13px/1.4 system-ui,-apple-system,"Noto Sans TC",sans-serif;color:#315b61;max-width:calc(100vw - 28px)}
+#cloudAdminBar button{border:0;border-radius:9px;padding:8px 12px;background:#287c70;color:white;font-weight:700;cursor:pointer;font:inherit}
+#cloudAdminBar .cloud-secondary{background:#edf4f3;color:#315b61}
+#cloudAdminStatus{font-size:11px;max-width:190px}
+#cloudLoginBackdrop{position:fixed;inset:0;z-index:99999;background:rgba(15,35,40,.48);display:flex;align-items:center;justify-content:center;padding:18px}
+#cloudLoginBackdrop[hidden]{display:none}
+#cloudLoginBox{width:min(420px,100%);background:white;border-radius:18px;padding:22px;box-shadow:0 18px 60px rgba(0,0,0,.24);font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;color:#28484d}
+#cloudLoginBox h3{margin:0 0 7px;font-size:20px}#cloudLoginBox p{font-size:13px;color:#687d80;line-height:1.6}
+#cloudLoginBox label{display:block;font-size:13px;margin:13px 0 5px}#cloudLoginBox input{width:100%;box-sizing:border-box;border:1px solid #cbd9da;border-radius:9px;padding:11px;font-size:15px}
+#cloudLoginActions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}#cloudLoginError{color:#b33;font-size:12px;min-height:18px}
+body:not(.cloud-admin) [data-place-toolbar],body:not(.cloud-admin) .itinerary-toolbar,body:not(.cloud-admin) #souvenirAddToggle,body:not(.cloud-admin) #souvenirDeleteToggle,body:not(.cloud-admin) .itinerary-add-menu,body:not(.cloud-admin) .itinerary-event-tools,body:not(.cloud-admin) .itinerary-day-tools{display:none!important}
+@media(max-width:560px){#cloudAdminBar{right:8px;bottom:8px;left:8px;justify-content:space-between}#cloudAdminStatus{max-width:55vw}}
+
 </style><meta content="V34" name="version"/><meta content="北海道家庭之旅 V34" name="description"/><style>
 /* V36 fixes: remove redundant section notes; keep the card layout intact. */
 #spots > .sight-intro, #food > .sight-intro,
@@ -1025,7 +1040,7 @@ main{max-width:520px;margin:auto;padding:14px 13px 55px;position:relative}.secti
   dayHost.id='itineraryDays';
   const note=document.createElement('p');
   note.className='souvenir-footnote';
-  note.textContent='行程新增、修改及刪除會自動保存在目前使用的瀏覽器中。';
+  note.textContent='管理員登入後，行程新增、修改及刪除會同步至雲端；未登入時僅保存在目前瀏覽器。';
   const autoAdjustNote=document.createElement('p');
   autoAdjustNote.className='itinerary-auto-adjust-note';
   autoAdjustNote.setAttribute('role','status');
@@ -1734,4 +1749,52 @@ main{max-width:520px;margin:auto;padding:14px 13px 55px;position:relative}.secti
   // (Functions are attached in a small follow-up pass to keep both forms using the same modal.)
 })();
 </script>
-<!-- V38: add edit existing attraction/restaurant cards and external image URL support. -->\n</body></html>
+<!-- V38: add edit existing attraction/restaurant cards and external image URL support. -->\n<script>
+// V40: Supabase cloud sync. Public reads use anon policy; writes require the single configured admin UID.
+(()=>{
+'use strict';
+const SUPABASE_URL="https://tfnxwwttkztdhkfuoylt.supabase.co";
+const SUPABASE_KEY="sb_publishable_o47lFUnfOcdVwi4JomjsJw_XpwWD7U4";
+const ADMIN_UID='af742976-985e-487a-83ab-672b1ef238c0';
+const ROW_KEY='site_data';
+const DATA_KEYS=['hokkaidoTripSouvenirsV25','hokkaidoTripItineraryV34','hokkaidoTripPlacesV31_spots','hokkaidoTripPlacesV31_food'];
+const SESSION_KEY='hokkaidoSupabaseAdminSessionV40';
+const nativeSet=Storage.prototype.setItem.bind(localStorage);
+const nativeGet=Storage.prototype.getItem.bind(localStorage);
+const nativeRemove=Storage.prototype.removeItem.bind(localStorage);
+let cloudData={},cloudReady=false,hydrating=false,writeQueue=Promise.resolve(),cloudExists=false;
+let statusNode,barNode,loginBackdrop;
+const api=(path)=>SUPABASE_URL+path;
+function status(text){if(statusNode)statusNode.textContent=text;}
+function jsonOrNull(s){try{return s?JSON.parse(s):null}catch(e){return null}}
+function localSnapshot(){const out={};for(const k of DATA_KEYS){const v=nativeGet(k);if(v!==null){const parsed=jsonOrNull(v);if(parsed!==null)out[k]=parsed;}}return out;}
+function session(){return jsonOrNull(nativeGet(SESSION_KEY));}
+function jwtPayload(token){try{return JSON.parse(decodeURIComponent(escape(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')))))}catch(e){return {}}}
+async function getToken(){let s=session();if(!s?.access_token)return null;const payload=jwtPayload(s.access_token);if(payload.exp&&payload.exp>Date.now()/1000+60)return s.access_token;if(!s.refresh_token)return null;
+ const r=await fetch(api('/auth/v1/token?grant_type=refresh_token'),{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:s.refresh_token})});
+ if(!r.ok){nativeRemove(SESSION_KEY);return null;}const next=await r.json();if(next.user?.id!==ADMIN_UID){nativeRemove(SESSION_KEY);return null;}nativeSet(SESSION_KEY,JSON.stringify(next));return next.access_token;
+}
+function headers(token){return {apikey:SUPABASE_KEY,Authorization:'Bearer '+(token||SUPABASE_KEY),'Content-Type':'application/json'}}
+async function readCloud(){const r=await fetch(api('/rest/v1/trip_content?key=eq.'+encodeURIComponent(ROW_KEY)+'&select=data'),{headers:headers(null),cache:'no-store'});if(!r.ok)throw new Error('讀取雲端資料失敗（HTTP '+r.status+'）');const rows=await r.json();cloudExists=Array.isArray(rows)&&rows.length>0;cloudData=cloudExists&&rows[0].data&&typeof rows[0].data==='object'?rows[0].data:{};}
+async function upsertCloud(){const token=await getToken();if(!token)throw new Error('請先登入管理員帳號');const body={key:ROW_KEY,data:cloudData,updated_at:new Date().toISOString()};const r=await fetch(api('/rest/v1/trip_content?on_conflict=key'),{method:'POST',headers:{...headers(token),Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(body)});if(!r.ok){let detail='';try{detail=(await r.json()).message||''}catch(e){}throw new Error('雲端儲存失敗（HTTP '+r.status+'） '+detail);}cloudExists=true;}
+function queueWrite(key,value){if(!DATA_KEYS.includes(key)||hydrating||!cloudReady)return;const parsed=jsonOrNull(value);if(parsed===null)return;writeQueue=writeQueue.then(async()=>{const token=await getToken();if(!token){status('尚未登入：修改只保存在這台裝置');return;}cloudData[key]=parsed;await upsertCloud();status('雲端同步完成');}).catch(err=>{status(err.message||'雲端同步失敗');console.error('[V40 cloud sync]',err);});}
+Storage.prototype.setItem=function(key,value){nativeSet(String(key),String(value));if(this===localStorage)queueWrite(String(key),String(value));};
+function applyCloud(){hydrating=true;let changed=false;for(const k of DATA_KEYS){if(Object.prototype.hasOwnProperty.call(cloudData,k)){const next=JSON.stringify(cloudData[k]);if(nativeGet(k)!==next){nativeSet(k,next);changed=true;}}}hydrating=false;return changed;}
+function showAdminState(){const s=session();const ok=!!(s?.access_token&&jwtPayload(s.access_token).sub===ADMIN_UID);document.body.classList.toggle('cloud-admin',ok);if(barNode){barNode.querySelector('#cloudLoginBtn').hidden=ok;barNode.querySelector('#cloudLogoutBtn').hidden=!ok;status(ok?'管理員已登入':'公開瀏覽模式');}}
+function makeUI(){
+ const style=document.createElement('style');style.textContent='';document.head.append(style);
+ barNode=document.createElement('div');barNode.id='cloudAdminBar';barNode.innerHTML='<span id="cloudAdminStatus">正在連接雲端…</span><button id="cloudLoginBtn" type="button">管理員登入</button><button id="cloudLogoutBtn" class="cloud-secondary" type="button" hidden>登出</button>';document.body.append(barNode);statusNode=barNode.querySelector('#cloudAdminStatus');
+ loginBackdrop=document.createElement('div');loginBackdrop.id='cloudLoginBackdrop';loginBackdrop.hidden=true;loginBackdrop.innerHTML='<div id="cloudLoginBox" role="dialog" aria-modal="true" aria-labelledby="cloudLoginTitle"><h3 id="cloudLoginTitle">北海道旅遊網站管理員</h3><p>登入後即可編輯行程、景點及美食。家人不需要登入即可瀏覽。</p><form id="cloudLoginForm"><label for="cloudEmail">管理員 Email</label><input id="cloudEmail" type="email" autocomplete="username" required><label for="cloudPassword">密碼</label><input id="cloudPassword" type="password" autocomplete="current-password" required><div id="cloudLoginError" role="alert"></div><div id="cloudLoginActions"><button type="button" class="cloud-secondary" id="cloudLoginCancel">取消</button><button type="submit" id="cloudLoginSubmit">登入</button></div></form></div>';document.body.append(loginBackdrop);
+ barNode.querySelector('#cloudLoginBtn').addEventListener('click',()=>{loginBackdrop.hidden=false;barNode.querySelector('#cloudEmail').focus();});
+ barNode.querySelector('#cloudLogoutBtn').addEventListener('click',()=>{nativeRemove(SESSION_KEY);showAdminState();status('已登出；目前為公開瀏覽模式');});
+ loginBackdrop.querySelector('#cloudLoginCancel').addEventListener('click',()=>loginBackdrop.hidden=true);
+ loginBackdrop.addEventListener('click',e=>{if(e.target===loginBackdrop)loginBackdrop.hidden=true;});
+ loginBackdrop.querySelector('#cloudLoginForm').addEventListener('submit',async e=>{e.preventDefault();const email=loginBackdrop.querySelector('#cloudEmail').value.trim(),password=loginBackdrop.querySelector('#cloudPassword').value,btn=loginBackdrop.querySelector('#cloudLoginSubmit'),err=loginBackdrop.querySelector('#cloudLoginError');btn.disabled=true;btn.textContent='登入中…';err.textContent='';try{
+  const r=await fetch(api('/auth/v1/token?grant_type=password'),{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email,password})});const data=await r.json();if(!r.ok)throw new Error(data.msg||data.message||data.error_description||'登入失敗，請確認帳號與密碼。');if(data.user?.id!==ADMIN_UID)throw new Error('此帳號不是指定的網站管理員，無法登入管理模式。');nativeSet(SESSION_KEY,JSON.stringify(data));showAdminState();loginBackdrop.hidden=true;status('管理員登入成功，正在同步…');if(!cloudExists){cloudData=localSnapshot();await upsertCloud();}else{applyCloud();}status('管理員已登入・雲端同步完成');
+ }catch(ex){err.textContent=ex.message||'登入失敗';}finally{btn.disabled=false;btn.textContent='登入';}});
+}
+async function init(){makeUI();showAdminState();try{await readCloud();cloudReady=true;const changed=applyCloud();if(changed&&!sessionStorage.getItem('hkCloudHydratedV40')){sessionStorage.setItem('hkCloudHydratedV40','1');location.reload();return;}if(cloudExists)status('已連接雲端資料');else status('雲端資料尚未建立；請管理員首次登入初始化');showAdminState();}catch(e){cloudReady=true;status('雲端連線失敗：'+e.message);console.error('[V40 cloud bootstrap]',e);}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();
+</script>
+</body></html>
